@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "android-permissions"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "android-activity",
  "android_logger",
