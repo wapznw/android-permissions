@@ -28,6 +28,42 @@ impl PermissionManager {
             class_loader,
         }
     }
+
+    pub fn create(vm: JavaVM, activity: JObject) -> Result<Self> {
+        let mut env = vm.attach_current_thread()?;
+
+        let activity_ref = env.new_global_ref(activity)?;
+
+        let class_loader_ref = load_dex_and_create_classloader(&mut env, &activity_ref)?;
+
+        let methods = [NativeMethod {
+            name: "nativeOnRequestResult".into(),
+            sig: "(J[Ljava/lang/String;[Z)V".into(),
+            fn_ptr: native_on_request_result as *mut c_void,
+        }];
+        let fragment_class = find_permission_fragment_class(&mut env, class_loader_ref.as_obj())?;
+
+        env.register_native_methods(fragment_class, &methods)
+            .expect("Failed to register native methods");
+        info!("Native methods for PermissionFragment registered successfully.");
+
+        drop(env);
+
+        Ok(Self::new(vm, activity_ref, class_loader_ref))
+    }
+
+    #[cfg(feature = "android-activity")]
+    pub fn create_from_android_app(app: &android_activity::AndroidApp) -> Result<Self> {
+        use jni::sys::JNIInvokeInterface_;
+        use jni::sys::_jobject;
+        unsafe {
+            Self::create(
+                JavaVM::from_raw(app.vm_as_ptr() as *mut *const JNIInvokeInterface_).unwrap(),
+                JObject::from_raw(app.activity_as_ptr() as *mut _jobject),
+            )
+        }
+    }
+
     pub fn get_env<'a>(&'a self) -> Result<AttachGuard<'a>> {
         Ok(self.vm.attach_current_thread()?)
     }
@@ -164,29 +200,6 @@ impl PermissionManager {
         // Wait for Java callback result
         receiver.recv().map_err(|_| Error::CallbackChannelDropped)?
     }
-}
-
-pub fn init(vm: JavaVM, activity: JObject) -> Result<PermissionManager> {
-    let mut env = vm.attach_current_thread()?;
-
-    let activity_ref = env.new_global_ref(activity)?;
-
-    let class_loader_ref = load_dex_and_create_classloader(&mut env, &activity_ref)?;
-
-    let methods = [NativeMethod {
-        name: "nativeOnRequestResult".into(),
-        sig: "(J[Ljava/lang/String;[Z)V".into(),
-        fn_ptr: native_on_request_result as *mut c_void,
-    }];
-    let fragment_class = find_permission_fragment_class(&mut env, class_loader_ref.as_obj())?;
-
-    env.register_native_methods(fragment_class, &methods)
-        .expect("Failed to register native methods");
-    info!("Native methods for PermissionFragment registered successfully.");
-
-    drop(env);
-
-    Ok(PermissionManager::new(vm, activity_ref, class_loader_ref))
 }
 
 fn load_dex_and_create_classloader(env: &mut JNIEnv, activity: &JObject) -> Result<GlobalRef> {

@@ -1,13 +1,13 @@
 mod error;
-mod jni_bridge;
 mod permission;
+mod permission_manager;
 
 use std::{borrow::Cow, fmt};
 
 pub use error::{Error, Result};
 
-pub use jni_bridge::{init, PermissionManager};
 pub use permission::*;
+pub use permission_manager::PermissionManager;
 
 pub mod prelude {
     pub use super::permission::*;

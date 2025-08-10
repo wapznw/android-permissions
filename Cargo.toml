@@ -11,13 +11,15 @@ repository = "https://github.com/wapznw/android-permissions"
 [dependencies]
 jni = "0.21"
 thiserror = "1.0"
-futures-channel = { version = "0.3", optional = true }
-
 log = "0.4"
 android_logger = "0.13"
+
+futures-channel = { version = "0.3", optional = true }
+android-activity = { version = "*", optional = true }
 
 [build-dependencies]
 walkdir = "2"
 
 [features]
-async = ["futures-channel"]
+async = ["dep:futures-channel"]
+android-activity = ["dep:android-activity"]
