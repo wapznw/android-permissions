@@ -1,6 +1,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -16,10 +17,10 @@ fn main() {
     let build_tools_dir = sdk_root_path.join("build-tools");
     let latest_build_tools =
         find_latest_sdk_dir(&build_tools_dir).expect("No build-tools version found in SDK.");
-    println!(
-        "cargo:warning=Using Build Tools version: {}",
-        latest_build_tools.file_name().unwrap().to_str().unwrap()
-    );
+    // println!(
+    //     "cargo:warning=Using Build Tools version: {}",
+    //     latest_build_tools.file_name().unwrap().to_str().unwrap()
+    // );
 
     let d8_executable = if cfg!(target_os = "windows") {
         "d8.bat"
@@ -31,10 +32,10 @@ fn main() {
     let platforms_dir = sdk_root_path.join("platforms");
     let latest_platform =
         find_latest_sdk_dir(&platforms_dir).expect("No platform version found in SDK.");
-    println!(
-        "cargo:warning=Using Platform version: {}",
-        latest_platform.file_name().unwrap().to_str().unwrap()
-    );
+    // println!(
+    //     "cargo:warning=Using Platform version: {}",
+    //     latest_platform.file_name().unwrap().to_str().unwrap()
+    // );
     let android_jar = latest_platform.join("android.jar");
 
     if !android_jar.exists() {
@@ -55,17 +56,24 @@ fn main() {
         return;
     }
 
-    let javac_status = Command::new("javac")
+    let javac_path = find_javac().expect("Unable to find javac compiler. Please ensure it is installed and either JAVA_HOME is set or javac is in PATH.");
+    let javac_status = Command::new(&javac_path)
         .args(["-d", java_classes_dir.to_str().unwrap()])
         .args(["-cp", android_jar.to_str().unwrap()])
         .args(["-encoding", "UTF-8"])
         .args(["-sourcepath", java_source_dir.to_str().unwrap()])
         .args(&java_files)
-        .status()
-        .expect("Failed to execute javac.");
+        .status();
 
-    if !javac_status.success() {
-        panic!("Java compilation failed.");
+    match javac_status {
+        Ok(status) => {
+            if !status.success() {
+                panic!("Java compilation failed.");
+            }
+        }
+        Err(e) => {
+            panic!("Failed to execute javac at {:?}: {}. Please ensure Java development kit is properly installed.", javac_path, e);
+        }
     }
 
     let class_files: Vec<PathBuf> = walkdir::WalkDir::new(&java_classes_dir)
@@ -103,10 +111,6 @@ fn main() {
     if generated_dex.exists() {
         std::fs::rename(&generated_dex, &final_dex_path)
             .expect("Unable to move classes.dex to final location");
-        println!(
-            "cargo:warning=DEX file successfully generated and moved to: {:?}",
-            final_dex_path
-        );
     } else {
         panic!("d8 executed successfully, but expected classes.dex file was not found.");
     }
@@ -139,4 +143,22 @@ fn find_latest_sdk_dir(parent_dir: &Path) -> Option<PathBuf> {
         }
     }
     latest_version.map(|(_, path)| path)
+}
+
+fn find_javac() -> Option<PathBuf> {
+    if let Ok(java_home) = env::var("JAVA_HOME") {
+        let java_home_path = Path::new(&java_home);
+        let javac_paths = [
+            java_home_path.join("bin").join("javac.exe"),
+            java_home_path.join("bin").join("javac"),
+        ];
+
+        for javac_path in &javac_paths {
+            if javac_path.exists() {
+                return Some(javac_path.clone());
+            }
+        }
+    }
+
+    Some(PathBuf::from("javac"))
 }
