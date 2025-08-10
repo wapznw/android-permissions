@@ -5,7 +5,8 @@ A Rust library for handling Android permissions in Android apps written in Rust 
 ## Features
 
 - Check if a permission is granted
-- Request one or multiple permissions asynchronously
+- Request one or multiple permissions synchronously
+- Request one or multiple permissions asynchronously (with `async` feature)
 - Predefined constants for common Android permissions
 - Automatic handling of permission request callbacks
 - Seamless integration with Android NDK projects
@@ -16,7 +17,14 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-android-permissions = "0.1.0"
+android-permissions = "0.1.2"
+```
+
+To enable async support, enable the `async` feature:
+
+```toml
+[dependencies]
+android-permissions = { version = "0.1.2", features = ["async"] }
 ```
 
 ## Setup
@@ -45,7 +53,90 @@ name = "android.permission.CAMERA"
 
 ## Usage
 
-Here's a complete example of how to use the library:
+Here's a complete example of how to use the library synchronously:
+
+```rust
+use android_permissions::{self as permissions, Permission, PermissionManager, Result};
+use jni::objects::{JObject, JValue};
+use log::{error, info};
+
+use std::collections::HashMap;
+
+#[cfg_attr(target_os = "android", ndk_glue::main(backtrace = "on"))]
+pub fn main() {
+    android_logger::init_once(
+        android_logger::Config::default().with_max_level(log::LevelFilter::Trace),
+    );
+
+    log::info!("Rust main function started.");
+
+    let native_activity = ndk_glue::native_activity();
+    let vm = unsafe { jni::JavaVM::from_raw(native_activity.vm()) }.expect("Failed to get JavaVM");
+    let activity_obj = native_activity.activity();
+
+    info!("App main function entered.");
+    let manager =
+        match permissions::PermissionManager::create(vm, unsafe { JObject::from_raw(native_activity.activity()) }) {
+            Ok(m) => m,
+            Err(e) => {
+                error!("Failed to create PermissionManager: {}", e);
+                return;
+            }
+        };
+
+    info!("PermissionManager created successfully.");
+    if let Err(e) = run_permission_demo(&manager) {
+        error!("An error occurred during permission demo: {}", e);
+    }
+
+    info!("Permission demo finished. The app will now idle.");
+}
+
+fn run_permission_demo(manager: &PermissionManager) -> Result<()> {
+    info!("Checking for CAMERA permission...");
+    match manager.check(&permissions::CAMERA) {
+        Ok(has_permission) => info!("Do we have CAMERA permission? -> {}", has_permission),
+        Err(e) => error!("Error checking for CAMERA permission: {}", e),
+    }
+
+    let permissions_to_request = &[
+        &permissions::CAMERA,
+        &permissions::WRITE_EXTERNAL_STORAGE,
+        &permissions::READ_EXTERNAL_STORAGE,
+    ];
+
+    info!(
+        "Requesting permissions: {:?}",
+        permissions_to_request
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    match manager.request(permissions_to_request) {
+        Ok(grants) => {
+            info!("Permission request finished. Results:");
+            for (permission, granted) in &grants {
+                info!(
+                    "  - {}: {}",
+                    permission,
+                    if *granted { "GRANTED" } else { "DENIED" }
+                );
+            }
+            if grants.values().all(|&g| g) {
+                info!("All requested permissions were granted!");
+            } else {
+                info!("Some permissions were denied.");
+            }
+        }
+        Err(e) => error!("Error requesting permissions: {}", e),
+    }
+
+    Ok(())
+}
+```
+
+Here's an example using async/await (requires `async` feature):
 
 ```rust
 use android_permissions::{self as permissions, Permission, PermissionManager, Result};
@@ -75,7 +166,7 @@ pub fn main() {
     runtime.block_on(async move {
         info!("Async app main function entered.");
         let manager =
-            match permissions::init(vm, unsafe { JObject::from_raw(native_activity.activity()) }) {
+            match permissions::PermissionManager::create(vm, unsafe { JObject::from_raw(native_activity.activity()) }) {
                 Ok(m) => m,
                 Err(e) => {
                     error!("Failed to create PermissionManager: {}", e);
@@ -113,8 +204,7 @@ async fn run_permission_demo(manager: &PermissionManager) -> Result<()> {
             .collect::<Vec<_>>()
     );
 
-    let request_future = manager.request(permissions_to_request);
-    match request_future.await {
+    match manager.request_async(permissions_to_request).await {
         Ok(grants) => {
             info!("Permission request finished. Results:");
             for (permission, granted) in &grants {
@@ -139,17 +229,25 @@ async fn run_permission_demo(manager: &PermissionManager) -> Result<()> {
 
 ## API Reference
 
-### `init(vm: JavaVM, activity: JObject) -> Result<PermissionManager>`
+### `PermissionManager::create(vm: JavaVM, activity: JObject) -> Result<PermissionManager>`
 
 Initialize the permission manager with the JavaVM and Activity references.
+
+### `PermissionManager::create_from_android_app(app: &AndroidApp) -> Result<PermissionManager>`
+
+Initialize the permission manager with an `android-activity::AndroidApp` reference. Requires the `android-activity` feature.
 
 ### `PermissionManager.check(permission: &Permission) -> Result<bool>`
 
 Check if a specific permission is granted.
 
-### `PermissionManager.request(permissions: &[&Permission]) -> Future<Result<HashMap<String, bool>>>`
+### `PermissionManager.request(permissions: &[&Permission]) -> Result<HashMap<String, bool>>`
 
-Request one or more permissions from the user. Returns a future that resolves with a map of permission names to their granted status.
+Request one or more permissions from the user synchronously. Returns a map of permission names to their granted status.
+
+### `PermissionManager.request_async(permissions: &[&Permission]) -> Future<Result<HashMap<String, bool>>>`
+
+Request one or more permissions from the user asynchronously. Returns a future that resolves with a map of permission names to their granted status. Requires the `async` feature.
 
 ## Predefined Permissions
 
