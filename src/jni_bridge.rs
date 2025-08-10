@@ -1,12 +1,15 @@
 use crate::error::{Error, Result};
 use crate::Permission;
-use futures_channel::oneshot;
 use jni::objects::{GlobalRef, JBooleanArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::{AttachGuard, JNIEnv, JavaVM, NativeMethod};
 use log::{debug, info};
 use std::collections::HashMap;
 use std::ffi::c_void;
+#[cfg(feature = "async")]
 use std::future::Future;
+
+#[cfg(feature = "async")]
+use futures_channel::oneshot;
 
 const DEX_BYTES: &'static [u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/permission_manager.dex"));
@@ -58,7 +61,8 @@ impl PermissionManager {
     }
 
     // Request one or more permissions
-    pub fn request<'a>(
+    #[cfg(feature = "async")]
+    pub fn request_async<'a>(
         &'a self,
         permissions: &[&'a Permission],
     ) -> impl Future<Output = Result<HashMap<String, bool>>> + 'a {
@@ -109,6 +113,56 @@ impl PermissionManager {
             // Wait for Java callback result
             receiver.await.map_err(|_| Error::CallbackChannelDropped)?
         }
+    }
+
+    // Synchronous version of request using std::sync channels
+    pub fn request(&self, permissions: &[&Permission]) -> Result<HashMap<String, bool>> {
+        let permissions_vec: Vec<Permission> = permissions.iter().map(|&p| p.clone()).collect();
+
+        let mut env = self.get_env()?;
+
+        let sdk_version = env
+            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+            .i()?;
+        if sdk_version < 23 {
+            let mut result = HashMap::new();
+            for p in permissions_vec {
+                result.insert(p.as_str().to_string(), true);
+            }
+            return Ok(result);
+        }
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sender_box = Box::new(sender);
+        // Convert sender's Box to a raw pointer to pass to Java
+        // Using a flag in the upper bits to distinguish between sync and async senders
+        let callback_ptr = (Box::into_raw(sender_box) as i64) | 0x8000000000000000u64 as i64;
+
+        let fragment_class = find_permission_fragment_class(&mut env, self.class_loader())?;
+        let permissions_java_array = env.new_object_array(
+            permissions_vec.len() as i32,
+            "java/lang/String",
+            JObject::null(),
+        )?;
+
+        for (i, p) in permissions_vec.iter().enumerate() {
+            let p_jstr = env.new_string(p.as_str())?;
+            env.set_object_array_element(&permissions_java_array, i as i32, &p_jstr)?;
+        }
+
+        env.call_static_method(
+            fragment_class,
+            "requestPermissions",
+            "(Landroid/app/Activity;[Ljava/lang/String;J)V",
+            &[
+                JValue::Object(self.activity()),
+                JValue::Object((&permissions_java_array).as_ref()),
+                JValue::Long(callback_ptr),
+            ],
+        )?;
+
+        // Wait for Java callback result
+        receiver.recv().map_err(|_| Error::CallbackChannelDropped)?
     }
 }
 
@@ -229,10 +283,9 @@ fn native_on_request_result(
     permissions: JObject,
     granted: JBooleanArray,
 ) {
+    #[cfg(feature = "async")]
     use futures_channel::oneshot::Sender;
-
-    let sender =
-        unsafe { Box::from_raw(callback_ptr as *mut Sender<Result<HashMap<String, bool>>>) };
+    use std::sync::mpsc::Sender as SyncSender;
 
     let mut results = HashMap::new();
 
@@ -256,5 +309,24 @@ fn native_on_request_result(
         results.insert(perm_string, is_granted);
     }
 
-    let _ = sender.send(Ok(results));
+    // Check if this is a sync or async callback by checking the flag bit
+    if callback_ptr & 0x8000000000000000u64 as i64 != 0 {
+        // This is a sync callback
+        let sync_sender = unsafe {
+            Box::from_raw(
+                (callback_ptr & !(0x8000000000000000u64 as i64))
+                    as *mut SyncSender<Result<HashMap<String, bool>>>,
+            )
+        };
+        let _ = sync_sender.send(Ok(results));
+    } else {
+        #[cfg(feature = "async")]
+        {
+            // This is an async callback
+            let async_sender = unsafe {
+                Box::from_raw(callback_ptr as *mut Sender<Result<HashMap<String, bool>>>)
+            };
+            let _ = async_sender.send(Ok(results));
+        }
+    }
 }
